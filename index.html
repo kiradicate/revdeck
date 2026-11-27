@@ -76,7 +76,7 @@ h2{font:700 20px "Chakra Petch",sans-serif;margin:26px 0 10px}
       <div class="fill" id="fill"></div>
       <div class="lbl" id="padLbl">Hold &amp; slide up to rev</div>
     </div>
-    <div class="vol"><label for="vol" class="sub" style="margin:0">Volume</label><input id="vol" type="range" min="0" max="100" value="80"></div>
+    <div class="vol"><label for="vol" class="sub" style="margin:0">Volume</label><input id="vol" type="range" min="0" max="400" step="5" value="200"><b id="volTxt" style="width:3.5em;text-align:right">200%</b></div>
   </div>
 
   <div class="drive">
@@ -132,11 +132,12 @@ const P={
 };
 let preset=P.v8,eng=null,running=false,rpm=0,throttle=0,gear=1,mph=0,turbo=true,pops=true,held=false,lastT=0;
 
+function volGain(){const v=$('vol').value/100;return v*v*.9}
 function audio(){
   if(!ctx){
     ctx=new (window.AudioContext||window.webkitAudioContext)();
-    const comp=ctx.createDynamicsCompressor();comp.threshold.value=-10;comp.ratio.value=4;
-    master=ctx.createGain();master.gain.value=$('vol').value/100;
+    const comp=ctx.createDynamicsCompressor();comp.threshold.value=-4;comp.knee.value=2;comp.ratio.value=20;comp.attack.value=.002;comp.release.value=.12;
+    master=ctx.createGain();master.gain.value=volGain();
     master.connect(comp);comp.connect(ctx.destination);
     noiseBuf=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate);
     const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
@@ -225,7 +226,7 @@ function makeEngine(p){
           const f=1800+9000*st.boost;st.tph+=f/sr;const wh=Math.sin(2*Math.PI*st.tph)*st.boost*st.boost*.06;yL+=wh;yR+=wh;
         }
       }
-      oL[s]=yL*st.vol*.7;oR[s]=yR*st.vol*.7;
+      oL[s]=yL*st.vol;oR[s]=yR*st.vol;
     }
   };
   const keep=c.createConstantSource?c.createConstantSource():null;
@@ -299,7 +300,8 @@ g.innerHTML=`<path d="${arc(0,270,R+6)}" fill="none" stroke="#2a2f3a" stroke-wid
 <text id="gear" x="${cx+78}" y="${cy+62}" text-anchor="middle" font-family="Chakra Petch" font-weight="700" font-size="26" fill="#ff3b30">N</text>`;
 const needle=$('needle'),glow=$('glow'),mphT=$('mph'),gearT=$('gear');
 
-function tick(now){
+function tick(now){try{step(now)}catch(err){console.error(err)}requestAnimationFrame(tick)}
+function step(now){
   const dt=Math.min(.05,(now-(lastT||now))/1000);lastT=now;
   const idle=running?.1:0;
   if(running&&drive){driveTick(dt,now)}
@@ -314,7 +316,6 @@ function tick(now){
   const deg=rpm*270;needle.setAttribute('transform',`rotate(${deg-135} ${cx} ${cy})`);
   glow.setAttribute('d',arc(0,Math.max(.5,deg),R+6));
   mphT.textContent=Math.round(mph);gearT.textContent=running?gear:'N';
-  requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
 
@@ -332,7 +333,8 @@ $('engBtn').addEventListener('click',()=>running?stopEngine():startEngine());
 $('preset').addEventListener('change',e=>{const was=running;stopEngine();preset=P[e.target.value];$('cap').textContent=preset.cap;if(was)setTimeout(startEngine,300)});
 const tog=(id,fn)=>$(id).addEventListener('click',e=>{const on=!e.currentTarget.classList.contains('on');e.currentTarget.classList.toggle('on',on);e.currentTarget.setAttribute('aria-pressed',on);fn(on)});
 tog('turboBtn',v=>turbo=v);tog('popBtn',v=>pops=v);
-$('vol').addEventListener('input',e=>{if(master)master.gain.setTargetAtTime(e.target.value/100,ctx.currentTime,.05)});
+$('vol').addEventListener('input',e=>{$('volTxt').textContent=e.target.value+'%';try{localStorage.setItem('rdVol',e.target.value)}catch(_){}if(master)master.gain.setTargetAtTime(volGain(),ctx.currentTime,.05)});
+try{const v=localStorage.getItem('rdVol');if(v){$('vol').value=v;$('volTxt').textContent=v+'%'}}catch(_){}
 
 // ---------- DRIVE MODE ----------
 let drive=null,geoId=null,simTimer=null,wake=null;
@@ -363,7 +365,7 @@ function driveTick(dt,now){
   D.spd+=(D.target-D.spd)*Math.min(1,dt*2.2);
   const top=preset.top,k=sens();
   if(gear<6&&D.spd>top[gear]*.88){gear++;fire('shift',()=>{if(pops&&preset!==P.ev)S.pops(1)},600)}
-  if(gear>1&&D.spd<top[gear-1]*.55){gear--;if(D.acc<-2)tone({dur:.25,type:'sawtooth',f0:preset.base*4,f1:preset.base*7,peak:.12,lp:1500})}
+  if(gear>1&&D.spd<top[gear-1]*.55){gear--;if(D.acc<-2)rpm=Math.min(1,rpm+.2)}
   const thr=Math.max(0,Math.min(1,D.acc/(4*k)));D.thr+=(thr-D.thr)*Math.min(1,dt*3);
   const tgt=Math.max(.1,Math.min(1,.1+D.spd/top[gear]*.85+D.thr*.1));
   rpm+=(tgt-rpm)*Math.min(1,dt*4);
@@ -381,7 +383,9 @@ function resetD(){Object.assign(D,{spd:0,target:0,acc:0,lastSpd:null,lastFixT:0,
 async function keepAwake(on){try{if(on&&'wakeLock' in navigator)wake=await navigator.wakeLock.request('screen');else if(wake){wake.release();wake=null}}catch(_){}}
 function setBtn(id,on,label){const b=$(id);b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);b.textContent=label}
 
+let gpsDog=null;
 function stopDrive(){
+  if(gpsDog){clearInterval(gpsDog);gpsDog=null}
   if(geoId!==null){navigator.geolocation.clearWatch(geoId);geoId=null}
   if(simTimer){clearInterval(simTimer);simTimer=null}
   window.removeEventListener('devicemotion',onMotion);
@@ -397,6 +401,12 @@ async function startDrive(){
   window.addEventListener('devicemotion',onMotion);
   drive='gps';setBtn('driveBtn',true,'Stop drive mode');keepAwake(true);
   stat('Waiting for GPS… (allow location, works best with a clear view of the sky)');
+  watchGps();
+  gpsDog=setInterval(()=>{if(drive!=='gps'||!D.fixes)return;const age=(performance.now()-D.lastFixT)/1000;
+    if(age>4)stat(`<b>GPS signal lost</b> for ${Math.round(age)}s, holding ${Math.round(D.target)} mph…`);
+    if(age>8){navigator.geolocation.clearWatch(geoId);watchGps();D.lastFixT=performance.now()-4000}},1000);
+}
+function watchGps(){
   geoId=navigator.geolocation.watchPosition(pos=>{
     const c=pos.coords,t=pos.timestamp||performance.now();let mph;
     if(c.speed!=null&&!isNaN(c.speed))mph=c.speed*2.237;
